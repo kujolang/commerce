@@ -1,6 +1,6 @@
 # Publishing Commerce
 
-Tagged releases run validation, create the tarball and SBOM, attest the tarball, attach the artifacts to GitHub, and publish that same tarball to npm.
+Tagged releases run validation, create the tarball and SBOM, attest the tarball, and publish it to npm. After the npm SHA-512 integrity matches, the workflow attaches the tarball and SBOM to GitHub.
 
 Configure npm trusted publishing for `kujolang/commerce`, workflow `release.yml`, GitHub environment `npm`. The workflow uses OIDC and does not need a stored npm token.
 

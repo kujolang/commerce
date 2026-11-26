@@ -8,15 +8,19 @@ on:
         description: Existing release tag to publish to npm
         required: true
         type: string
+concurrency:
+  group: commerce-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 jobs:
   attest:
     runs-on: ubuntu-latest
     environment: npm
     permissions: { contents: write, id-token: write, attestations: write }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.22.1
@@ -30,37 +34,40 @@ jobs:
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
       - run: npm ci
       - run: npm run validate
-      - run: npm pack
-      - run: npm sbom --sbom-format cyclonedx > sbom.cdx.json
       - id: artifact
-        run: echo "path=$(find . -maxdepth 1 -name '*.tgz' -print -quit)" >> "$GITHUB_OUTPUT"
-      - uses: actions/attest-build-provenance@v2
-        with: { subject-path: "${{ steps.artifact.outputs.path }}" }
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          files: |
-            ${{ steps.artifact.outputs.path }}
-            sbom.cdx.json
-      - name: Publish verified tarball to npm
         run: |
+          npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/commerce-pack.json"
+          filename="$(node -p 'require(process.argv[1])[0].filename' "$RUNNER_TEMP/commerce-pack.json")"
+          test -s "$RUNNER_TEMP/$filename"
+          printf 'path=%s\n' "$RUNNER_TEMP/$filename" >> "$GITHUB_OUTPUT"
+      - run: npm sbom --sbom-format cyclonedx > sbom.cdx.json
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with: { subject-path: "${{ steps.artifact.outputs.path }}" }
+      - name: Publish verified tarball to npm
+        env:
+          ARTIFACT_PATH: ${{ steps.artifact.outputs.path }}
+        run: |
+          set -eo pipefail
           version="$(node -p "require('./package.json').version")"
-          if npm view "@kujolang/commerce@$version" dist.shasum > published-shasum.txt 2> registry-error.txt; then
-            expected="$(sha1sum "${{ steps.artifact.outputs.path }}" | cut -d ' ' -f 1)"
-            test "$(cat published-shasum.txt)" = "$expected"
+          expected="sha512-$(openssl dgst -sha512 -binary "$ARTIFACT_PATH" | openssl base64 -A)"
+          if npm view "@kujolang/commerce@$version" dist.integrity > published-integrity.txt 2> registry-error.txt; then
+            test "$(cat published-integrity.txt)" = "$expected"
             echo "Exact release artifact is already published."
           elif grep -q 'E404' registry-error.txt; then
-            npm publish "${{ steps.artifact.outputs.path }}" --ignore-scripts --access public --provenance
+            npm publish "$ARTIFACT_PATH" --ignore-scripts --access public --provenance
           else
             cat registry-error.txt >&2
             exit 1
           fi
       - name: Verify npm release
+        env:
+          ARTIFACT_PATH: ${{ steps.artifact.outputs.path }}
         run: |
+          set -eo pipefail
           version="$(node -p "require('./package.json').version")"
-          expected="$(sha1sum "${{ steps.artifact.outputs.path }}" | cut -d ' ' -f 1)"
+          expected="sha512-$(openssl dgst -sha512 -binary "$ARTIFACT_PATH" | openssl base64 -A)"
           for attempt in $(seq 1 20); do
-            if actual="$(npm view "@kujolang/commerce@$version" dist.shasum)"; then
+            if actual="$(npm view "@kujolang/commerce@$version" dist.integrity)"; then
               test "$actual" = "$expected"
               exit 0
             fi
@@ -68,3 +75,9 @@ jobs:
           done
           echo "Published package did not become available within five minutes." >&2
           exit 1
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: |
+            ${{ steps.artifact.outputs.path }}
+            sbom.cdx.json

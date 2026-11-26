@@ -1,8 +1,9 @@
 # Release policy
 
 The package remains pre-v1. A tag build runs deterministic validation, produces
-the npm tarball and CycloneDX SBOM, attaches both to the GitHub release, and
-records GitHub build provenance. The repository lockfile is authoritative.
+the npm tarball and CycloneDX SBOM, and records GitHub build provenance. After
+verifying the npm registry SHA-512 integrity, the workflow attaches both files
+to the GitHub release. The repository lockfile is authoritative.
 
 Releases publish publicly as `@kujolang/commerce`. The tag workflow publishes
 its verified tarball to npm using trusted publishing. Configure the npm
