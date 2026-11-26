@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {checkoutCompletionHandler, createHttpEventSink, createMemoryEventStore, deliverEvent, durableWebhookHandler} from '../runtime/index.mjs';
+import {checkoutCompletionHandler, createHttpEventSink, createMemoryEventStore, createMemoryRateLimiter, deliverEvent, durableWebhookHandler} from '../runtime/index.mjs';
 import {toWebRequest} from '../runtime/node.mjs';
 import {vercelHandler} from '../runtime/vercel.mjs';
 import {createMemoryEventReceiptStore} from '../src/durability.mjs';
@@ -154,6 +154,21 @@ test('Node rejects incomplete bodies and Vercel responds at the configured byte 
   tooLarge.emit('error', new Error('fixture client disconnected while draining'));
   tooLarge.emit('close');
   assert.equal(tooLarge.listenerCount('error'), 0);
+});
+
+test('rate limiter preserves live counters at capacity and reclaims expired keys', async () => {
+  let millis = 0;
+  const limiter = createMemoryRateLimiter({limit: 2, windowMs: 1000, maxKeys: 2, now: () => millis});
+  assert.equal((await limiter.check('one')).allowed, true);
+  millis = 100;
+  assert.equal((await limiter.check('two')).allowed, true);
+  assert.deepEqual(await limiter.check('three'), {allowed: false, remaining: 0, retryAfter: 1});
+  assert.equal((await limiter.check('one')).allowed, true);
+  assert.equal((await limiter.check('one')).allowed, false);
+  millis = 1000;
+  assert.equal((await limiter.check('three')).allowed, true);
+  assert.equal((await limiter.check('two')).remaining, 0);
+  assert.equal((await limiter.check('one')).allowed, false);
 });
 
 test('a receipt processed by a faster worker remains processed', async () => {

@@ -30,13 +30,48 @@ async function rateLimit(request,options,scope){
   return error('Too many requests',429,{'retry-after':String(Math.max(1,result.retryAfter||1))});
 }
 
-export function createMemoryRateLimiter({limit=10,windowMs=60000,now=Date.now}={}){
-  if(!Number.isInteger(limit)||limit<1||!Number.isInteger(windowMs)||windowMs<1)throw new Error('Rate limiter requires positive integer limit and windowMs');
-  const windows=new Map();
+export function createMemoryRateLimiter({limit = 10, windowMs = 60000, maxKeys = 10000, now = Date.now} = {}) {
+  if (!Number.isInteger(limit) || limit < 1 || !Number.isInteger(windowMs) || windowMs < 1 ||
+      !Number.isSafeInteger(maxKeys) || maxKeys < 1) {
+    throw new Error('Rate limiter requires positive integer limit, windowMs and maxKeys');
+  }
+  const windows = new Map();
   return Object.freeze({
-    async check(key){const time=now(),current=windows.get(key);if(!current||time>=current.resetAt){windows.set(key,{count:1,resetAt:time+windowMs});return{allowed:true,remaining:limit-1,retryAfter:0};}current.count+=1;return{allowed:current.count<=limit,remaining:Math.max(0,limit-current.count),retryAfter:Math.ceil((current.resetAt-time)/1000)};},
-    clear(){windows.clear();}
+    async check(key) {
+      const time = now();
+      const current = windows.get(key);
+      if (current && time < current.resetAt) {
+        current.count += 1;
+        return {allowed: current.count <= limit, remaining: Math.max(0, limit - current.count),
+          retryAfter: Math.ceil((current.resetAt - time) / 1000)};
+      }
+
+      // New windows all have the same lifetime. Reinsert a renewed key so
+      // the oldest active window stays at the front of the map.
+      for (const [oldKey, oldWindow] of windows) {
+        if (oldWindow.resetAt > time) break;
+        windows.delete(oldKey);
+      }
+      if (!current && windows.size >= maxKeys) {
+        const oldest = windows.values().next().value;
+        return {allowed: false, remaining: 0, retryAfter: Math.ceil((oldest.resetAt - time) / 1000)};
+      }
+      windows.delete(key);
+      windows.set(key, {count: 1, resetAt: time + windowMs});
+      return {allowed: true, remaining: limit - 1, retryAfter: 0};
+    },
+    clear() { windows.clear(); }
   });
+}
+
+function productsForCart(products, items) {
+  const remaining = new Set(items.map(item => item?.sku));
+  const found = new Map();
+  for (const product of products) {
+    if (remaining.delete(product.sku)) found.set(product.sku, product);
+    if (!remaining.size) break;
+  }
+  return found;
 }
 
 export async function checkoutHandler(request,{catalog,config,env={},fetch:requestFetch,onDiagnostic,rateLimiter,rateLimitKey}={}){
@@ -54,10 +89,13 @@ export async function checkoutHandler(request,{catalog,config,env={},fetch:reque
   let adapter;try{adapter=providerFor(catalog.provider);}catch{return error('Configured provider is unavailable',503,responseCors);}
   if(input.items.length>1&&!adapter.capabilities.multi_item_checkout)return error(`${catalog.provider} supports one product per checkout`,400,responseCors);
   const trusted=[],seen=new Set();
+  const canIndexCart = input.items.length > 1 && input.items.every(item => typeof item?.sku === 'string' && item.sku);
+  const cartProducts = canIndexCart ? productsForCart(catalog.products, input.items) : null;
   for(const item of input.items){
     if(!item||typeof item.sku!=='string'||!item.sku)return error('Each item requires a SKU',400,responseCors);
     if(seen.has(item.sku))return error(`Duplicate SKU in request: ${item.sku}`,400,responseCors);seen.add(item.sku);
-    const product=catalog.products.find(value=>value.sku===item.sku),quantity=Number(item.quantity);
+    const product = cartProducts ? cartProducts.get(item.sku) : catalog.products.find(value => value.sku === item.sku);
+    const quantity = Number(item.quantity);
     if(!product)return error(`Unknown SKU: ${item.sku}`,400,responseCors);if(product.availability!=='available'||product.cart?.enabled===false)return error(`Unavailable SKU: ${item.sku}`,400,responseCors);
     if(!Number.isInteger(quantity)||quantity<(product.cart?.min||1)||quantity>(product.cart?.max||99))return error(`Invalid quantity for ${item.sku}`,400,responseCors);
     if(quantity!==1&&!adapter.capabilities.quantity)return error(`${catalog.provider} does not support quantity`,400,responseCors);
