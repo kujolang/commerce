@@ -134,9 +134,9 @@ export function createPostgresCommerce({pool,schema='commerce',leaseMs=30000,raw
   });
   const receiptStore=Object.freeze({
     async claim(event,options={}){const row=await receiptClaim(pool,event,options);return{claimed:Boolean(row),receipt:clone(row)};},
-    async markQueued(id){return clone((await pool.query(`UPDATE ${table('event_receipts')} SET status='queued' WHERE provider_event_id=$1 RETURNING *`,[id])).rows[0]);},
+    async markQueued(id){return clone((await pool.query(`UPDATE ${table('event_receipts')} SET status=CASE WHEN status='claimed' THEN 'queued' ELSE status END WHERE provider_event_id=$1 RETURNING *`,[id])).rows[0]);},
     async markProcessed(id){return clone((await pool.query(`UPDATE ${table('event_receipts')} SET status='processed',lease_expires_at=NULL WHERE provider_event_id=$1 RETURNING *`,[id])).rows[0]);},
-    async release(id,error){await pool.query(`UPDATE ${table('event_receipts')} SET status='failed',lease_expires_at=NULL,last_error=$2 WHERE provider_event_id=$1`,[id,String(error?.message||error||'processing failed')]);},
+    async release(id,error){await pool.query(`UPDATE ${table('event_receipts')} SET status='failed',lease_expires_at=NULL,last_error=$2 WHERE provider_event_id=$1 AND status<>'processed'`,[id,String(error?.message||error||'processing failed')]);},
     async get(id){return clone((await pool.query(`SELECT * FROM ${table('event_receipts')} WHERE provider_event_id=$1`,[id])).rows[0]||null);},async list(){return(await pool.query(`SELECT * FROM ${table('event_receipts')} ORDER BY received_at`)).rows.map(row=>clone(row));}
   });
   const queue=Object.freeze({

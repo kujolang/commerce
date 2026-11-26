@@ -4,9 +4,9 @@ export function createMemoryEventReceiptStore({now=Date.now,leaseMs=30000}={}){
   const receipts=new Map();
   return Object.freeze({
     async claim(event,{raw}={}){const id=event.provider_event_id,current=receipts.get(id),time=now();if(current?.status==='processed'||(['claimed','queued'].includes(current?.status)&&current.lease_expires_at>time))return{claimed:false,receipt:current&&clone(current)};const receipt=current||{event_id:id,provider:event.provider,received_at:time,attempts:0};Object.assign(receipt,{status:'claimed',lease_expires_at:time+leaseMs,event:clone(event),raw:raw===undefined?receipt.raw:raw,attempts:receipt.attempts+1});receipts.set(id,receipt);return{claimed:true,receipt:clone(receipt)};},
-    async markQueued(id){const value=receipts.get(id);if(!value)throw new Error('receipt not found');value.status='queued';return clone(value);},
+    async markQueued(id){const value=receipts.get(id);if(!value)throw new Error('receipt not found');if(value.status==='claimed')value.status='queued';return clone(value);},
     async markProcessed(id){const value=receipts.get(id);if(!value)throw new Error('receipt not found');value.status='processed';delete value.lease_expires_at;return clone(value);},
-    async release(id,error){const value=receipts.get(id);if(value){value.status='failed';value.last_error=String(error?.message||error||'processing failed');value.lease_expires_at=0;}},
+    async release(id,error){const value=receipts.get(id);if(value&&value.status!=='processed'){value.status='failed';value.last_error=String(error?.message||error||'processing failed');value.lease_expires_at=0;}},
     async get(id){const value=receipts.get(id);return value?clone(value):null;},async list(){return[...receipts.values()].map(value=>clone(value));}
   });
 }

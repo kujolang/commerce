@@ -1,9 +1,15 @@
 import { providerFor } from '../src/providers.mjs';
 import { executeProviderOperation } from '../src/idempotency.mjs';
+import { isJsonRequest, readText } from '../src/http-body.mjs';
+import { fetchWithPolicy } from '../src/provider-utils.mjs';
 
 const json=(body,status=200,headers={})=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 const error=(message,status=400,headers={})=>json({error:message},status,headers);
 const cors=(origin,config)=>origin&&(!config.allowed_origins?.length||config.allowed_origins.includes(origin))?{'access-control-allow-origin':origin,'vary':'origin'}:{};
+
+function bodyError(failure, message, headers = {}) {
+  return failure.code === 'body_too_large' ? error('Request body too large', 413, headers) : error(message, 400, headers);
+}
 
 export async function createCheckout(provider,items,config,env={},context={}){return providerFor(provider).createCheckout(items,config,env,context);}
 export async function completeCheckout(provider,reference,config,env={},context={}){return providerFor(provider).completeCheckout(reference,config,env,context);}
@@ -37,12 +43,12 @@ export async function checkoutHandler(request,{catalog,config,env={},fetch:reque
   const origin=request.headers.get('origin'),responseCors=cors(origin,config||{});
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...responseCors,'access-control-allow-methods':'POST, OPTIONS','access-control-allow-headers':'content-type'}});
   if(request.method!=='POST')return error('Method not allowed',405,responseCors);
-  if(!(request.headers.get('content-type')||'').toLowerCase().startsWith('application/json'))return error('Content-Type must be application/json',415,responseCors);
+  if(!isJsonRequest(request))return error('Content-Type must be application/json',415,responseCors);
   if(config.allowed_origins?.length&&origin&&!config.allowed_origins.includes(origin))return error('Origin not allowed',403);
   const limited=await rateLimit(request,{rateLimiter,rateLimitKey},'checkout');if(limited)return limited;
-  const contentLength=Number(request.headers.get('content-length')||0);if(contentLength>16384)return error('Request body too large',413,responseCors);
-  const raw=await request.text();if(new TextEncoder().encode(raw).byteLength>16384)return error('Request body too large',413,responseCors);
-  let input;try{input=JSON.parse(raw);}catch{return error('Malformed JSON',400,responseCors);}
+  let input;
+  try { input = JSON.parse(await readText(request, 16384)); }
+  catch (failure) { return bodyError(failure, 'Malformed JSON', responseCors); }
   if(!input||typeof input!=='object'||Array.isArray(input)||!Array.isArray(input.items)||!input.items.length||input.items.length>50)return error('items must be a non-empty array with at most 50 entries',400,responseCors);
   const attempt=input.checkout_attempt===undefined?'':String(input.checkout_attempt);if(attempt&&!/^[A-Za-z0-9_-]{1,128}$/.test(attempt))return error('Invalid checkout_attempt',400,responseCors);
   let adapter;try{adapter=providerFor(catalog.provider);}catch{return error('Configured provider is unavailable',503,responseCors);}
@@ -63,9 +69,12 @@ export async function checkoutHandler(request,{catalog,config,env={},fetch:reque
 }
 
 export async function checkoutCompletionHandler(request,{provider,config,env={},fetch:requestFetch,onDiagnostic,rateLimiter,rateLimitKey}={}){
-  if(request.method!=='POST')return error('Method not allowed',405);if(!(request.headers.get('content-type')||'').startsWith('application/json'))return error('Content-Type must be application/json',415);
+  if(request.method!=='POST')return error('Method not allowed',405);if(!isJsonRequest(request))return error('Content-Type must be application/json',415);
   const limited=await rateLimit(request,{rateLimiter,rateLimitKey},'checkout-completion');if(limited)return limited;
-  const raw=await request.text();if(raw.length>4096)return error('Request body too large',413);let input;try{input=JSON.parse(raw);}catch{return error('Malformed JSON');}
+  let input;
+  try { input = JSON.parse(await readText(request, 4096)); }
+  catch (failure) { return bodyError(failure, 'Malformed JSON'); }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return error('Malformed JSON');
   const reference=String(input.provider_reference||'');if(!reference)return error('provider_reference is required');
   try{return json(await providerFor(provider).completeCheckout(reference,config.providers?.[provider]||config,env,requestContext(config,{fetch:requestFetch,checkoutAttempt:String(input.checkout_attempt||'')})),200);}
   catch(failure){onDiagnostic?.({operation:'checkout_completion',provider,status:failure.status||null,requestId:failure.requestId||null,code:'provider_request_failed'});return error('Checkout could not be completed',502);}
@@ -82,9 +91,12 @@ export async function customerPortalHandler(request,{provider,config,env={},fetc
 }
 
 export async function subscriptionHandler(request,{catalog,config,env={},fetch:requestFetch,resolveSubscriptionContext,idempotencyStore,onDiagnostic,rateLimiter,rateLimitKey}={}){
-  if(request.method!=='POST')return error('Method not allowed',405);if(!(request.headers.get('content-type')||'').toLowerCase().startsWith('application/json'))return error('Content-Type must be application/json',415);
+  if(request.method!=='POST')return error('Method not allowed',405);if(!isJsonRequest(request))return error('Content-Type must be application/json',415);
   const limited=await rateLimit(request,{rateLimiter,rateLimitKey},'subscription');if(limited)return limited;
-  const raw=await request.text();if(new TextEncoder().encode(raw).byteLength>16384)return error('Request body too large',413);let input;try{input=JSON.parse(raw);}catch{return error('Malformed JSON');}
+  let input;
+  try { input = JSON.parse(await readText(request, 16384)); }
+  catch (failure) { return bodyError(failure, 'Malformed JSON'); }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return error('Malformed JSON');
   const operationId=String(input.operation_id||''),sku=String(input.sku||'');if(!/^[A-Za-z0-9_-]{1,128}$/.test(operationId)||!sku)return error('operation_id and sku are required');
   const adapter=providerFor(catalog.provider),product=catalog.products.find(value=>value.sku===sku);if(!adapter.capabilities.subscriptions||typeof adapter.createSubscription!=='function')return error('Configured provider does not support direct subscription enrollment',400);if(!product||product.type!=='subscription'||product.availability!=='available')return error('Unknown or unavailable subscription SKU',400);
   if(typeof resolveSubscriptionContext!=='function')return error('Subscription authentication is not configured',503);let trusted;try{trusted=await resolveSubscriptionContext(request,{operation_id:operationId,sku});}catch{return error('Subscription authentication failed',401);}if(!trusted?.customerId||!trusted?.consent)return error('Authenticated customer and consent evidence are required',400);
@@ -111,32 +123,51 @@ export function createMemoryEventStore(){
   });
 }
 
-export function createHttpEventSink({url,headers={},fetch:requestFetch=globalThis.fetch,timeoutMs=5000}={}){
-  const target=new URL(url);if(target.protocol!=='https:')throw new Error('HTTP event sink requires HTTPS');
-  return Object.freeze({async deliver(event){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);try{const response=await requestFetch(target,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(event),signal:controller.signal});if(!response.ok)throw new Error(`Event sink returned HTTP ${response.status}`);}finally{clearTimeout(timer);}}});
+export function createHttpEventSink({url, headers = {}, fetch: requestFetch = globalThis.fetch, timeoutMs = 5000} = {}) {
+  const target = new URL(url);
+  if (target.protocol !== 'https:' || target.username || target.password) {
+    throw new Error('HTTP event sink requires an HTTPS URL without credentials');
+  }
+  return Object.freeze({async deliver(event) {
+    const response = await fetchWithPolicy(target, {
+      method: 'POST', headers: {'content-type': 'application/json', ...headers}, body: JSON.stringify(event)
+    }, {fetch: requestFetch, timeoutMs, discardResponseBody: true});
+    if (!response.ok) throw new Error(`Event sink returned HTTP ${response.status}`);
+  }});
 }
 
-export async function deliverEvent(event,{store,sink,onDiagnostic}={}){
+export async function deliverEvent(event,{store,sink,onDiagnostic,raw}={}){
   if(!event.provider_event_id)throw new Error('Verified webhook is missing a provider event ID');
   let claimed=true;
   if(store?.claim)claimed=await store.claim(event.provider_event_id);else if(store?.hasProcessed)claimed=!(await store.hasProcessed(event.provider_event_id));
   if(!claimed)return{duplicate:true};
-  try{let delivery;if(sink?.enqueue)delivery=await sink.enqueue(event);else if(sink?.deliver)delivery=await sink.deliver(event);else if(typeof sink==='function')delivery=await sink(event);if(delivery?.duplicate)return{duplicate:true};if(store?.markProcessed)await store.markProcessed(event.provider_event_id);return{duplicate:false};}
-  catch(deliveryFailure){await store?.release?.(event.provider_event_id);onDiagnostic?.({operation:'webhook_delivery',provider:event.provider,eventId:event.provider_event_id,code:'delivery_failed'});throw deliveryFailure;}
+  try {
+    let delivery;
+    if (sink?.enqueue) delivery = raw === undefined ? await sink.enqueue(event) : await sink.enqueue(event, {raw});
+    else if (sink?.deliver) delivery = await sink.deliver(event);
+    else if (typeof sink === 'function') delivery = await sink(event);
+    await store?.markProcessed?.(event.provider_event_id);
+    return {duplicate: Boolean(delivery?.duplicate)};
+  } catch(deliveryFailure) {
+    await store?.release?.(event.provider_event_id);
+    onDiagnostic?.({operation:'webhook_delivery',provider:event.provider,eventId:event.provider_event_id,code:'delivery_failed'});
+    throw deliveryFailure;
+  }
 }
 
-export async function webhookHandler(request,{provider,secret,config={},env={},store,sink,executionContext,onDiagnostic,fetch:requestFetch,maxBodyBytes=1048576}={}){
+export async function webhookHandler(request,{provider,secret,config={},env={},store,sink,executionContext,onDiagnostic,fetch:requestFetch,maxBodyBytes=1048576,archiveRaw=false}={}){
   if(request.method!=='POST')return error('Method not allowed',405);
   let adapter;try{adapter=providerFor(provider);}catch{return error('Webhook provider is not configured',503);}
   if(!adapter.capabilities.webhooks)return error('Provider does not support webhooks',404);
   if(adapter.validateWebhookConfig({secret,config,env}).length)return error('Webhook endpoint is not configured',503);
-  const contentLength=Number(request.headers.get('content-length')||0);if(contentLength>maxBodyBytes)return error('Request body too large',413);
-  const raw=await request.text();if(new TextEncoder().encode(raw).byteLength>maxBodyBytes)return error('Request body too large',413);
+  let raw;
+  try { raw = await readText(request, maxBodyBytes); }
+  catch (failure) { return bodyError(failure, 'Malformed webhook payload'); }
   let valid=false;try{valid=await adapter.verifyWebhook({raw,request,secret,config,env,context:requestContext(config,{fetch:requestFetch})});}catch{valid=false;}
   if(!valid)return error('Invalid webhook signature',401);
   let payload;try{payload=JSON.parse(raw);}catch{return error('Malformed webhook payload');}
   const normalized=adapter.normalizeWebhookEvent(payload);
-  const delivery=deliverEvent(normalized,{store,sink,onDiagnostic});
+  const delivery=deliverEvent(normalized,{store,sink,onDiagnostic,raw:archiveRaw?raw:undefined});
   if(executionContext?.waitUntil){executionContext.waitUntil(delivery);return json({accepted:true,event:normalized},202);}
   try{const result=await delivery;return json({accepted:true,duplicate:result.duplicate,event:normalized},result.duplicate?200:202);}
   catch{return error('Verified event could not be delivered',503);}
@@ -144,9 +175,25 @@ export async function webhookHandler(request,{provider,secret,config={},env={},s
 
 export async function durableWebhookHandler(request,{ingress,receiptStore,queue,archiveRaw=false,...options}={}){
   if(!ingress&&(!receiptStore||!queue))throw new Error('durable webhook handling requires atomic ingress or receiptStore and queue');
-  let captured;const archived=archiveRaw?await request.clone().text():undefined;
-  const sink={async enqueue(event){captured=event;if(ingress)return ingress.claimAndEnqueue(event,{raw:archived});const claim=await receiptStore.claim(event,{raw:archived});if(!claim.claimed)return{duplicate:true};await queue.enqueue(event);await receiptStore.markQueued(event.provider_event_id);return{duplicate:false};}};
-  const response=await webhookHandler(request,{...options,executionContext:undefined,store:undefined,sink});if(captured&&response.status===202)return response;return response;
+  const sink = {async enqueue(event, {raw} = {}) {
+    if (ingress) return ingress.claimAndEnqueue(event, {raw});
+    const eventId = event.provider_event_id;
+    const claim = await receiptStore.claim(event, {raw});
+    if (!claim.claimed) {
+      const existing = claim.receipt ?? await receiptStore.get?.(eventId);
+      if (existing?.status === 'claimed') throw new Error('Webhook enqueue is still pending');
+      return {duplicate: true};
+    }
+    try {
+      await queue.enqueue(event);
+    } catch (failure) {
+      await receiptStore.release?.(eventId, new Error('Webhook enqueue failed'));
+      throw failure;
+    }
+    await receiptStore.markQueued(eventId);
+    return {duplicate: false};
+  }};
+  return webhookHandler(request,{...options,executionContext:undefined,store:undefined,sink,archiveRaw});
 }
 
 export function createRuntimeHandlers(options){return Object.freeze({checkout:request=>checkoutHandler(request,options),subscription:request=>subscriptionHandler(request,options),completion:request=>checkoutCompletionHandler(request,options),portal:request=>customerPortalHandler(request,options),webhook:request=>webhookHandler(request,options),durableWebhook:request=>durableWebhookHandler(request,options)});}
