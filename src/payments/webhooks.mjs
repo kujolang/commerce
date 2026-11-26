@@ -1,13 +1,10 @@
 import {verifySquareSignature} from '../providers/square/events.mjs';
 import {fail,scopeOf,scopedProviderConfig} from './model.mjs';
 
-export async function readBytes(request,maxBytes=16384){
-  if(Number(request.headers.get('content-length'))>maxBytes)throw fail('body_too_large');
-  const reader=request.body?.getReader();if(!reader)return new Uint8Array();const chunks=[];let size=0;
-  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes)throw fail('body_too_large');chunks.push(value);}}
-  catch(error){await reader.cancel().catch(()=>{});throw error;}finally{reader.releaseLock();}
-  const result=new Uint8Array(size);let offset=0;for(const chunk of chunks){result.set(chunk,offset);offset+=chunk.length;}return result;
-}
+import {readBytes} from '../http-body.mjs';
+
+export {readBytes};
+
 export function createSquarePaymentWebhook({store,scope:inputScope,secret,notificationUrl,maxBytes=262144}={}){
   const scope=scopeOf(inputScope);
   return async request=>{

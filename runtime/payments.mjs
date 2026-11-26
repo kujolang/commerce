@@ -1,4 +1,4 @@
-import {readBytes} from '../src/payments/webhooks.mjs';
+import {isJsonRequest, readText} from '../src/http-body.mjs';
 import {moneyDecimal} from '../src/money.mjs';
 import {fail} from '../src/payments/model.mjs';
 
@@ -11,9 +11,9 @@ export function createPaymentHandlers({service,authorize,resolveOrder,rateLimit,
   async function handle(request,action,work,{get=false,operator=false}={}){
     if(request.method!==(get?'GET':'POST'))return json({error:'method_not_allowed'},405);
     if(!get&&request.headers.get('origin')!==allowedOrigin)return json({error:'origin_rejected'},403);
-    if(!get&&!(request.headers.get('content-type')||'').toLowerCase().startsWith('application/json'))return json({error:'content_type_required'},415);
+    if(!get&&!isJsonRequest(request))return json({error:'content_type_required'},415);
     try{
-      const body=get?{order_id:new URL(request.url).searchParams.get('order_id')}:JSON.parse(new TextDecoder().decode(await readBytes(request)));
+      const body=get?{order_id:new URL(request.url).searchParams.get('order_id')}:JSON.parse(await readText(request, 16384));
       if(!body||typeof body!=='object'||Array.isArray(body))throw fail('invalid_request');
       // Never send a transient source token to auth, pricing, audit or diagnostics.
       const principal=await authorize(request,{action,order_id:body.order_id});

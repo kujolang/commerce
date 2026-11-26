@@ -1,5 +1,5 @@
 import {downstreamEvent} from './contracts.mjs';
-import {hmacSha256,timingSafeEqual} from './provider-utils.mjs';
+import {fetchWithPolicy,hmacSha256,timingSafeEqual} from './provider-utils.mjs';
 
 const bodyFor=(timestamp,keyId,event)=>`${timestamp}.${keyId}.${JSON.stringify(event)}`;
 export async function signDownstreamEvent(input,{key_id,secret,now=()=>Math.floor(Date.now()/1000)}={}){
@@ -20,4 +20,16 @@ export function createMemoryOutbox(){const entries=[];return Object.freeze({asyn
 
 export async function deliverOutbox({outbox,publisher,deadLetters,maxAttempts=5,limit=100,retryDelayMs=1000}){const results=[],entries=outbox.leasePending?await outbox.leasePending(limit):await outbox.pending(limit);for(const entry of entries){try{await publisher.publish(entry.event);await outbox.attempted(entry.id);await outbox.delivered(entry.id);results.push({id:entry.id,status:'delivered'});}catch(error){await outbox.attempted(entry.id,error);if(entry.attempts+1>=maxAttempts){await outbox.deadLettered(entry.id);await deadLetters?.put({kind:'downstream_delivery',id:entry.id,payload:entry.event,attempt:entry.attempts+1},error);results.push({id:entry.id,status:'dead_lettered'});}else{await outbox.retry?.(entry.id,{delayMs:retryDelayMs,error});results.push({id:entry.id,status:'retrying'});}}}return results;}
 
-export function createSignedHttpPublisher({url,key_id,secret,fetch:requestFetch=globalThis.fetch,timeoutMs=5000,allowHttp=false}){const target=new URL(url);if(target.username||target.password||target.protocol!=='https:'&&!(allowHttp&&target.protocol==='http:'))throw new Error('downstream publisher requires an HTTPS URL without credentials');return Object.freeze({async publish(event){const signed=await signDownstreamEvent(event,{key_id,secret});const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),Math.max(100,Math.min(30000,Number(timeoutMs)||5000)));try{const response=await requestFetch(target,{method:'POST',headers:{'content-type':'application/json',...signed.headers},body:JSON.stringify(signed.event),signal:controller.signal});if(!response.ok)throw new Error(`downstream consumer returned HTTP ${response.status}`);}finally{clearTimeout(timer);}}});}
+export function createSignedHttpPublisher({url, key_id, secret, fetch: requestFetch = globalThis.fetch, timeoutMs = 5000, allowHttp = false}) {
+  const target = new URL(url);
+  if (target.username || target.password || (target.protocol !== 'https:' && !(allowHttp && target.protocol === 'http:'))) {
+    throw new Error('downstream publisher requires an HTTPS URL without credentials');
+  }
+  return Object.freeze({async publish(event) {
+    const signed = await signDownstreamEvent(event, {key_id, secret});
+    const response = await fetchWithPolicy(target, {
+      method: 'POST', headers: {'content-type': 'application/json', ...signed.headers}, body: JSON.stringify(signed.event)
+    }, {fetch: requestFetch, timeoutMs, discardResponseBody: true});
+    if (!response.ok) throw new Error(`downstream consumer returned HTTP ${response.status}`);
+  }});
+}

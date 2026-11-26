@@ -1,3 +1,5 @@
+import {readBytes} from './http-body.mjs';
+
 export const HTTP_PROTOCOLS = new Set(['https:', 'http:']);
 export const safeUrl = (value, { allowHttp = false } = {}) => {
   try {
@@ -12,15 +14,31 @@ export const publicFields = (value, fields) => Object.fromEntries(fields.filter(
 
 export async function fetchWithPolicy(url, options = {}, policy = {}) {
   const request = policy.fetch || globalThis.fetch;
-  const timeoutMs = Math.max(100, Math.min(30000, Number(policy.timeoutMs || 10000)));
+  const timeoutMs = Math.max(100, Math.min(30000, Number(policy.timeoutMs) || 10000));
   const controller = new AbortController();
+  const sourceSignal = options.signal;
+  const propagateAbort = () => controller.abort(sourceSignal.reason);
+  sourceSignal?.throwIfAborted();
+  sourceSignal?.addEventListener('abort', propagateAbort, {once: true});
+  const interrupted = new Promise((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), {once: true});
+  });
   const timer = setTimeout(() => controller.abort(new Error('Provider request timed out')), timeoutMs);
   try {
-    return await request(url, { ...options, signal: options.signal || controller.signal });
-  } catch (error) {
-    if (controller.signal.aborted) throw new Error('Provider request timed out');
-    throw error;
-  } finally { clearTimeout(timer); }
+    return await Promise.race([interrupted, (async () => {
+      const response = await request(url, {...options, redirect: options.redirect ?? 'error', signal: controller.signal});
+      if (policy.discardResponseBody) {
+        if (response.body) void response.body.cancel().catch(() => {});
+        return response;
+      }
+      if (!response.body) return response;
+      const bytes = await readBytes(response, policy.maxResponseBytes ?? 1048576, controller.signal);
+      return new Response(bytes, {status: response.status, statusText: response.statusText, headers: response.headers});
+    })()]);
+  } finally {
+    clearTimeout(timer);
+    sourceSignal?.removeEventListener('abort', propagateAbort);
+  }
 }
 
 export const form = entries => {

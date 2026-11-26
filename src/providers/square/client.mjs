@@ -1,3 +1,5 @@
+import {readBytes} from '../../http-body.mjs';
+
 export const SQUARE_VERSION='2026-09-16';
 const ORIGINS=new Set(['https://connect.squareupsandbox.com','https://connect.squareup.com']);
 export const squareBase=config=>{
@@ -12,13 +14,9 @@ export const requiredOperationKey=value=>{
   if(typeof value!=='string'||!/^[A-Za-z0-9_-]{1,45}$/.test(value))throw new Error('Square mutation requires a persisted semantic idempotency key (1-45 safe characters)');
   return value;
 };
-export async function boundedBody(response,maxBytes=1048576){
-  if(Number(response.headers.get('content-length'))>maxBytes)throw new Error('Square response too large');
-  if(!response.body)return '';
-  const reader=response.body.getReader(),chunks=[];let size=0;
-  try{for(;;){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes)throw new Error('Square response too large');chunks.push(value);}}
-  catch(error){await reader.cancel().catch(()=>{});throw error;}finally{reader.releaseLock();}
-  const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}return new TextDecoder().decode(bytes);
+export async function boundedBody(response, maxBytes = 1048576, signal) {
+  const bytes = await readBytes(response, maxBytes, signal);
+  return new TextDecoder().decode(bytes);
 }
 const declineCodes=new Set(['CARD_DECLINED','GENERIC_DECLINE','INSUFFICIENT_FUNDS','CVV_FAILURE','ADDRESS_VERIFICATION_FAILURE','CARD_EXPIRED','INVALID_CARD']);
 export async function squareRequest(path,options={},config={},env={},context={}){
@@ -29,7 +27,7 @@ export async function squareRequest(path,options={},config={},env={},context={})
     let response;
     try{response=await (context.fetch||globalThis.fetch)(`${base}${path}`,{...options,redirect:'error',signal:controller.signal,headers:{...squareHeaders(token,config)}});}
     catch{throw Object.assign(new Error('Square request outcome is unknown'),{code:'provider_unavailable',definitive:false});}
-    const raw=await boundedBody(response),requestId=response.headers.get('x-request-id')||response.headers.get('x-square-request-id')||undefined;
+    const raw=await boundedBody(response, 1048576, controller.signal),requestId=response.headers.get('x-request-id')||response.headers.get('x-square-request-id')||undefined;
     if(!response.ok){
       let codes=[];try{codes=JSON.parse(raw).errors?.map(error=>error.code)||[];}catch{}
       const declined=codes.some(code=>declineCodes.has(code));

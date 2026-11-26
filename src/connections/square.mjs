@@ -18,7 +18,7 @@ export function createSquareConnections({store,vault,applicationId,applicationSe
   const call=async(path,body,authorization)=>{
     const controller=new AbortController();let timer;
     const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(fail('connection_outcome_unknown'));},10000);});
-    try{return await Promise.race([timeout,(async()=>{const response=await request(base+path,{method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json',...(authorization?{authorization}:{})},body:JSON.stringify(body)});const raw=await boundedBody(response,65536);if(!response.ok)throw fail('connection_provider_error');return raw?JSON.parse(raw):{};})()]);}catch{throw fail('connection_outcome_unknown');}finally{clearTimeout(timer);}
+    try{return await Promise.race([timeout,(async()=>{const response=await request(base+path,{method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json',...(authorization?{authorization}:{})},body:JSON.stringify(body)});const raw=await boundedBody(response,65536,controller.signal);if(!response.ok)throw fail('connection_provider_error');return raw?JSON.parse(raw):{};})()]);}catch{throw fail('connection_outcome_unknown');}finally{clearTimeout(timer);}
   };
   const issueTokens=async(body)=>{
     const tokens=await call('/oauth2/token',{client_id:applicationId,client_secret:applicationSecret,...body});

@@ -1,2 +1,72 @@
-export async function toWebRequest(request,{origin='http://localhost',maxBodyBytes=Infinity}={}){const limit=Number.isFinite(Number(maxBodyBytes))?Math.max(0,Number(maxBodyBytes)):Infinity;if(Number(request.headers?.['content-length']||0)>limit){const error=new Error('Request body too large');error.code='REQUEST_BODY_TOO_LARGE';throw error;}const body=['GET','HEAD'].includes(request.method)?undefined:await new Promise((resolve,reject)=>{const chunks=[];let size=0,settled=false;const cleanup=()=>{request.removeListener('data',onData);request.removeListener('end',onEnd);request.removeListener('error',onError);},fail=()=>{if(settled)return;settled=true;cleanup();request.resume?.();const error=new Error('Request body too large');error.code='REQUEST_BODY_TOO_LARGE';reject(error);},onData=chunk=>{size+=chunk.length;if(size>limit)return fail();chunks.push(chunk);},onEnd=()=>{if(settled)return;settled=true;cleanup();resolve(Buffer.concat(chunks));},onError=error=>{if(settled)return;settled=true;cleanup();reject(error);};request.on('data',onData);request.on('end',onEnd);request.on('error',onError);});return new Request(new URL(request.url,origin),{method:request.method,headers:request.headers,body,duplex:body?'half':undefined});}
-export async function sendWebResponse(response,nodeResponse){nodeResponse.statusCode=response.status;response.headers.forEach((value,key)=>nodeResponse.setHeader(key,value));nodeResponse.end(Buffer.from(await response.arrayBuffer()));}
+function bodyError(code, message) {
+  return Object.assign(new Error(message), {code});
+}
+
+function resumeLimitedBody(request) {
+  const ignoreError = () => {};
+  const cleanup = () => {
+    request.removeListener('error', ignoreError);
+    request.removeListener('end', cleanup);
+    request.removeListener('close', cleanup);
+  };
+  request.on('error', ignoreError);
+  request.once('end', cleanup);
+  request.once('close', cleanup);
+  request.resume?.();
+}
+
+async function readNodeBody(request, limit) {
+  if (Number(request.headers?.['content-length'] || 0) > limit) {
+    resumeLimitedBody(request);
+    throw bodyError('REQUEST_BODY_TOO_LARGE', 'Request body too large');
+  }
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    const cleanup = () => {
+      request.removeListener('data', onData);
+      request.removeListener('end', onEnd);
+      request.removeListener('error', onStreamError);
+      request.removeListener('close', onAbort);
+    };
+    const onError = error => {
+      cleanup();
+      reject(error);
+    };
+    const onAbort = () => onError(bodyError('REQUEST_BODY_ABORTED', 'Request body ended early'));
+    const onStreamError = error => request.aborted ? onAbort() : onError(error);
+    const onData = chunk => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += bytes.length;
+      if (size > limit) {
+        onError(bodyError('REQUEST_BODY_TOO_LARGE', 'Request body too large'));
+        resumeLimitedBody(request);
+      } else chunks.push(bytes);
+    };
+    const onEnd = () => {
+      cleanup();
+      resolve(Buffer.concat(chunks, size));
+    };
+    if (request.aborted || request.destroyed || request.readableEnded) {
+      onAbort();
+      return;
+    }
+    request.on('end', onEnd);
+    request.on('error', onStreamError);
+    request.on('close', onAbort);
+    request.on('data', onData);
+  });
+}
+
+export async function toWebRequest(request, {origin = 'http://localhost', maxBodyBytes = Infinity} = {}) {
+  const limit = Number.isFinite(Number(maxBodyBytes)) ? Math.max(0, Number(maxBodyBytes)) : Infinity;
+  const method = request.method;
+  const body = ['GET', 'HEAD'].includes(method) ? undefined : await readNodeBody(request, limit);
+  return new Request(new URL(request.url, origin), {method, headers: request.headers, body, duplex: body ? 'half' : undefined});
+}
+
+export async function sendWebResponse(response, nodeResponse) {
+  nodeResponse.statusCode = response.status;
+  response.headers.forEach((value, key) => nodeResponse.setHeader(key, value));
+  nodeResponse.end(Buffer.from(await response.arrayBuffer()));
+}
