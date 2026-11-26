@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Enforce streamed byte limits for runtime input and provider responses. Include response-body time in provider deadlines and reject redirects for credentialed requests and event deliveries.
+- Acknowledge durable webhooks after verified bytes are queued. Retry pending or failed separate enqueues and preserve completed receipts.
+- Bound in-memory rate-limit keys, reduce multi-item catalog lookups, and handle truncated Node request streams.
+- Pin workflow dependencies, update the schema validator's URI dependency, and verify npm SHA-512 integrity before uploading release assets.
+
 ## 0.5.1 - 2026-10-22
 
 - Require patched Node.js release lines and verify Node 26 alongside Node 22 and 24.
