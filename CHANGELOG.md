@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Index in-memory outbox entries by event ID for faster deduplication and state updates.
+
 - Enforce streamed byte limits for runtime input and provider responses. Include response-body time in provider deadlines and reject redirects for credentialed requests and event deliveries.
 - Acknowledge durable webhooks after verified bytes are queued. Retry pending or failed separate enqueues and preserve completed receipts.
 - Bound in-memory rate-limit keys, reduce multi-item catalog lookups, and handle truncated Node request streams.

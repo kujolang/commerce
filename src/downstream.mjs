@@ -16,7 +16,30 @@ export async function verifyDownstreamEvent({event,headers},{keys,toleranceSecon
 
 export function createMemoryReplayStore(){const seen=new Set();return Object.freeze({async claim(id){if(seen.has(id))return false;seen.add(id);return true;},clear(){seen.clear();}});}
 
-export function createMemoryOutbox(){const entries=[];return Object.freeze({async append(event){const entry={id:event.event_id,event:structuredClone(event),state:'pending',attempts:0};if(!entries.some(value=>value.id===entry.id))entries.push(entry);return structuredClone(entries.find(value=>value.id===entry.id));},async pending(limit=100){return entries.filter(value=>value.state==='pending').slice(0,limit).map(value=>structuredClone(value));},async attempted(id,error){const value=entries.find(item=>item.id===id);value.attempts+=1;value.last_error=error?String(error.message||error):undefined;},async delivered(id){const value=entries.find(item=>item.id===id);value.state='delivered';},async retry(id){const value=entries.find(item=>item.id===id);value.state='pending';},async deadLettered(id){const value=entries.find(item=>item.id===id);value.state='dead_lettered';},async list(){return entries.map(value=>structuredClone(value));}});}
+export function createMemoryOutbox() {
+  const entries = new Map();
+  return Object.freeze({
+    async append(event) {
+      const entry = {id: event.event_id, event: structuredClone(event), state: 'pending', attempts: 0};
+      // Retain strict equality for invalid NaN IDs as well as valid event IDs.
+      const key = Number.isNaN(entry.id) ? Symbol() : entry.id;
+      if (!entries.has(key)) entries.set(key, entry);
+      return structuredClone(entries.get(entry.id));
+    },
+    async pending(limit = 100) {
+      return Array.from(entries.values()).filter(value => value.state === 'pending').slice(0, limit).map(value => structuredClone(value));
+    },
+    async attempted(id, error) {
+      const value = entries.get(id);
+      value.attempts += 1;
+      value.last_error = error ? String(error.message || error) : undefined;
+    },
+    async delivered(id) { entries.get(id).state = 'delivered'; },
+    async retry(id) { entries.get(id).state = 'pending'; },
+    async deadLettered(id) { entries.get(id).state = 'dead_lettered'; },
+    async list() { return Array.from(entries.values(), value => structuredClone(value)); },
+  });
+}
 
 export async function deliverOutbox({outbox,publisher,deadLetters,maxAttempts=5,limit=100,retryDelayMs=1000}){const results=[],entries=outbox.leasePending?await outbox.leasePending(limit):await outbox.pending(limit);for(const entry of entries){try{await publisher.publish(entry.event);await outbox.attempted(entry.id);await outbox.delivered(entry.id);results.push({id:entry.id,status:'delivered'});}catch(error){await outbox.attempted(entry.id,error);if(entry.attempts+1>=maxAttempts){await outbox.deadLettered(entry.id);await deadLetters?.put({kind:'downstream_delivery',id:entry.id,payload:entry.event,attempt:entry.attempts+1},error);results.push({id:entry.id,status:'dead_lettered'});}else{await outbox.retry?.(entry.id,{delayMs:retryDelayMs,error});results.push({id:entry.id,status:'retrying'});}}}return results;}
 
