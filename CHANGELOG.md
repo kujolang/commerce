@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 - 2026-12-22
+
+- Test the static storefront build with SSG 1.2.2 on Kujo 1.11.0.
 
 - Index in-memory outbox entries by event ID for faster deduplication and state updates.
 
